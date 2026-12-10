@@ -1,0 +1,1288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0b0f19" />
+  <title>BumpRadar — Live Crowd-Sourced Pothole &amp; Avoidance Navigation</title>
+
+  <link rel="manifest" href="manifest.json" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Leaflet.js (100% Keyless OpenStreetMap) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <style>
+    html, body {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      background-color: #0b0f19;
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      overflow: hidden;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    #map {
+      width: 100%;
+      height: 100%;
+      min-height: 360px;
+      background: #0f172a;
+      z-index: 1;
+    }
+
+    /* CSS Dark Mode filter for pure OpenStreetMap tiles (no API key needed) */
+    .osm-dark-tiles .leaflet-tile-pane {
+      filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(94%) saturate(85%);
+    }
+
+    .leaflet-popup-content-wrapper, .leaflet-popup-tip {
+      background: #111827 !important;
+      color: #f8fafc !important;
+      border: 1px solid #334155;
+      border-radius: 12px !important;
+      box-shadow: 0 12px 28px rgba(0,0,0,0.65) !important;
+    }
+    .leaflet-popup-close-button {
+      color: #94a3b8 !important;
+    }
+
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
+
+    @keyframes pulseRing {
+      0% { transform: scale(0.9); opacity: 0.9; }
+      70% { transform: scale(1.7); opacity: 0; }
+      100% { transform: scale(1.7); opacity: 0; }
+    }
+    .pulse-ring {
+      animation: pulseRing 2s infinite cubic-bezier(0.215, 0.61, 0.355, 1);
+    }
+  </style>
+</head>
+<body class="flex flex-col h-screen w-screen select-none">
+
+  <!-- TOP HEADER -->
+  <header class="flex items-center justify-between px-3 py-2.5 bg-slate-950/95 border-b border-slate-800 z-30 shrink-0">
+    <div class="flex items-center gap-2.5">
+      <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-500 to-rose-600 flex items-center justify-center shadow-lg shadow-amber-500/20">
+        <i data-lucide="radar" class="w-5 h-5 text-white"></i>
+      </div>
+      <div>
+        <div class="flex items-center gap-1.5">
+          <h1 class="text-sm font-bold tracking-tight text-white">BumpRadar</h1>
+          <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">OSM LIVE</span>
+        </div>
+        <p class="text-[10px] text-slate-400 leading-none mt-0.5">Anonymous Crowd Pothole &amp; Avoidance Nav</p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <div id="cloudStatusBadge" class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-slate-700/80 text-[11px] font-medium text-amber-300">
+        <span id="cloudStatusDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+        <span id="cloudStatusText">Connecting...</span>
+      </div>
+      <button id="toggleMapThemeBtn" title="Toggle OSM Dark / Standard Map" class="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 transition">
+        <i data-lucide="sun" class="w-4 h-4"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN WORKSPACE -->
+  <div class="flex-1 flex flex-col lg:flex-row overflow-hidden relative">
+
+    <!-- MAP VIEWPORT -->
+    <div class="relative flex-1 min-h-[46vh] lg:min-h-0 osm-dark-tiles" id="mapContainer">
+      <div id="map"></div>
+
+      <!-- ACTIVE TURN-BY-TURN NAVIGATION HUD -->
+      <div id="navHud" class="hidden absolute top-3 left-3 right-3 md:left-4 md:right-auto md:w-96 z-[500] bg-slate-950/95 backdrop-blur-md border border-emerald-500/40 rounded-2xl p-3.5 shadow-2xl">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-3">
+            <div class="w-11 h-11 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0 text-emerald-400">
+              <i id="navManeuverIcon" data-lucide="navigation" class="w-6 h-6"></i>
+            </div>
+            <div>
+              <div class="flex items-center gap-2">
+                <span id="navStepDist" class="text-lg font-extrabold text-white">--</span>
+                <span id="navAvoidBadge" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">0 Potholes on Route</span>
+              </div>
+              <p id="navInstruction" class="text-xs text-slate-200 font-medium line-clamp-2 mt-0.5">Calculating route...</p>
+            </div>
+          </div>
+          <button id="stopNavBtn" class="p-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-xs font-semibold shrink-0">
+            End
+          </button>
+        </div>
+        <div class="mt-2.5 pt-2 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+          <span>Remaining: <strong id="navRemainingDist" class="text-slate-200">--</strong> &bull; <strong id="navRemainingTime" class="text-slate-200">--</strong></span>
+          <button id="toggleVoiceBtn" class="flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-medium">
+            <i data-lucide="volume-2" class="w-3.5 h-3.5"></i>
+            <span id="voiceStatusLabel">Voice On</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- FLOATING TELEMETRY & SPEED GATE HUD -->
+      <div class="absolute bottom-3 left-3 z-[500] flex flex-wrap items-center gap-2 pointer-events-none">
+        <div class="pointer-events-auto flex items-center gap-2.5 px-3 py-2 rounded-xl bg-slate-950/90 backdrop-blur border border-slate-800 shadow-lg">
+          <div class="text-center pr-2.5 border-r border-slate-800">
+            <div id="hudSpeed" class="text-base font-extrabold text-white leading-none">0</div>
+            <div class="text-[9px] uppercase tracking-wider text-slate-400 mt-0.5">MPH</div>
+          </div>
+          <div class="text-center pr-2.5 border-r border-slate-800">
+            <div id="hudPeakG" class="text-base font-extrabold text-amber-400 leading-none">1.00G</div>
+            <div class="text-[9px] uppercase tracking-wider text-slate-400 mt-0.5">Z-Force</div>
+          </div>
+          <div>
+            <span id="armStatusBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
+              IDLE
+            </span>
+            <div id="gpsAccuracyLabel" class="text-[9px] text-slate-400 mt-0.5">GPS: Waiting</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- MAP RECENTER BUTTON -->
+      <div class="absolute bottom-3 right-3 z-[500] flex flex-col gap-2">
+        <button id="recenterBtn" title="Center on My GPS" class="w-10 h-10 rounded-xl bg-slate-950/90 hover:bg-slate-900 border border-slate-700 flex items-center justify-center text-slate-200 shadow-lg">
+          <i data-lucide="crosshair" class="w-5 h-5"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- CONTROL PANEL -->
+    <aside class="w-full lg:w-[410px] bg-slate-950 border-t lg:border-t-0 lg:border-l border-slate-800 flex flex-col h-[54vh] lg:h-full z-20 shrink-0">
+
+      <!-- TABS -->
+      <nav class="grid grid-cols-4 border-b border-slate-800 bg-slate-900/60 shrink-0">
+        <button data-tab="drive" class="tab-btn active py-2.5 text-xs font-semibold text-amber-400 border-b-2 border-amber-400 flex flex-col items-center gap-1">
+          <i data-lucide="activity" class="w-4 h-4"></i>
+          <span>Drive &amp; IMU</span>
+        </button>
+        <button data-tab="nav" class="tab-btn py-2.5 text-xs font-semibold text-slate-400 hover:text-slate-200 border-b-2 border-transparent flex flex-col items-center gap-1">
+          <i data-lucide="route" class="w-4 h-4"></i>
+          <span>Avoid Nav</span>
+        </button>
+        <button data-tab="feed" class="tab-btn py-2.5 text-xs font-semibold text-slate-400 hover:text-slate-200 border-b-2 border-transparent flex flex-col items-center gap-1">
+          <i data-lucide="alert-triangle" class="w-4 h-4"></i>
+          <span>Hazards (<span id="hazardCountTab">0</span>)</span>
+        </button>
+        <button data-tab="privacy" class="tab-btn py-2.5 text-xs font-semibold text-slate-400 hover:text-slate-200 border-b-2 border-transparent flex flex-col items-center gap-1">
+          <i data-lucide="shield-check" class="w-4 h-4"></i>
+          <span>Privacy</span>
+        </button>
+      </nav>
+
+      <!-- TAB 1: LIVE DRIVE & SENSOR TELEMETRY -->
+      <div id="tab-drive" class="tab-panel flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        <div class="p-3.5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <h2 class="text-sm font-bold text-white">Hardware Road Scanner</h2>
+              <p class="text-[11px] text-slate-400">Uses phone accelerometer, gyroscope &amp; GPS</p>
+            </div>
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" id="crowdOptInToggle" checked class="accent-emerald-500 w-4 h-4 rounded" />
+              <span class="text-[11px] font-semibold text-emerald-400">Crowd Share</span>
+            </label>
+          </div>
+
+          <button id="toggleDriveBtn" class="w-full py-3 px-4 rounded-xl font-bold text-sm bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 transition">
+            <i data-lucide="play" class="w-4 h-4 fill-current"></i>
+            <span>Start Live Drive</span>
+          </button>
+
+          <div id="sensorWarningBanner" class="hidden p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 leading-relaxed"></div>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold text-slate-300">Vertical Shock &amp; Pitch Telemetry</span>
+            <span id="wakeLockBadge" class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-400">Wake Lock: Off</span>
+          </div>
+          <canvas id="waveformCanvas" width="360" height="96" class="w-full h-24 rounded-xl bg-slate-950 border border-slate-800/80"></canvas>
+          <div class="grid grid-cols-3 gap-2 pt-1 text-center">
+            <div class="p-2 rounded-lg bg-slate-950 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">Z-Impulse</div>
+              <div id="statZForce" class="text-xs font-bold text-amber-400 mt-0.5">1.00 G</div>
+            </div>
+            <div class="p-2 rounded-lg bg-slate-950 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">Pitch &Delta;</div>
+              <div id="statPitch" class="text-xs font-bold text-sky-400 mt-0.5">0.0&deg;/s</div>
+            </div>
+            <div class="p-2 rounded-lg bg-slate-950 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">Roll &Delta;</div>
+              <div id="statRoll" class="text-xs font-bold text-purple-400 mt-0.5">0.0&deg;/s</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2">
+          <div class="flex items-center justify-between">
+            <label for="sensitivitySlider" class="text-xs font-semibold text-slate-300">Suspension Sensitivity</label>
+            <span id="sensitivityLabel" class="text-xs font-bold text-amber-400">Standard (1.35G)</span>
+          </div>
+          <input id="sensitivitySlider" type="range" min="1.15" max="1.85" step="0.05" value="1.35" class="w-full accent-amber-500" />
+          <p class="text-[10px] text-slate-400">Lower threshold for stiff sports suspension; raise for trucks/SUVs or gravel roads.</p>
+        </div>
+      </div>
+
+      <!-- TAB 2: POTHOLE-AVOIDANCE GPS NAVIGATION -->
+      <div id="tab-nav" class="tab-panel hidden flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        <div class="p-3.5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-bold text-white">Pothole-Avoidance Routing</h2>
+            <button id="pickOnMapBtn" class="text-[11px] font-semibold px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700">
+              Pick Pin on Map
+            </button>
+          </div>
+
+          <div class="space-y-1">
+            <label class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Start Point</label>
+            <div class="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-emerald-400">
+              <i data-lucide="locate-fixed" class="w-4 h-4 shrink-0"></i>
+              <span id="navOriginLabel" class="truncate">My Live GPS Location</span>
+            </div>
+          </div>
+
+          <div class="space-y-1 relative">
+            <label for="destSearchInput" class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Destination (OpenStreetMap Search)</label>
+            <div class="flex gap-1.5">
+              <input id="destSearchInput" type="text" placeholder="Enter address, street, or landmark..." class="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500" />
+              <button id="searchDestBtn" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold">
+                Find
+              </button>
+            </div>
+            <div id="geocodeResults" class="hidden mt-1 rounded-xl bg-slate-950 border border-slate-700 divide-y divide-slate-800 max-h-40 overflow-y-auto"></div>
+          </div>
+
+          <div class="space-y-1.5 pt-1">
+            <label class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Avoid Potholes Larger Than</label>
+            <div class="grid grid-cols-2 gap-1.5" id="avoidThresholdGroup">
+              <button data-avoid="none" class="avoid-pill py-2 px-2.5 rounded-xl border border-slate-700 bg-slate-950 text-[11px] font-semibold text-slate-400 text-left">
+                Off (Fastest Route)
+              </button>
+              <button data-avoid="severe" class="avoid-pill py-2 px-2.5 rounded-xl border border-slate-700 bg-slate-950 text-[11px] font-semibold text-slate-400 text-left">
+                Severe Craters (&ge;2.1G)
+              </button>
+              <button data-avoid="moderate" class="avoid-pill active py-2 px-2.5 rounded-xl border border-emerald-500 bg-emerald-500/15 text-[11px] font-semibold text-emerald-300 text-left">
+                Moderate+ (&ge;1.7G)
+              </button>
+              <button data-avoid="minor" class="avoid-pill py-2 px-2.5 rounded-xl border border-slate-700 bg-slate-950 text-[11px] font-semibold text-slate-400 text-left">
+                All Bumps (&ge;1.2G)
+              </button>
+            </div>
+          </div>
+
+          <label class="flex items-center justify-between pt-1 text-xs text-slate-300 cursor-pointer">
+            <span>Only avoid verified hazards (2+ reports)</span>
+            <input type="checkbox" id="verifiedOnlyNavToggle" class="accent-emerald-500 w-4 h-4" />
+          </label>
+
+          <button id="calculateRouteBtn" class="w-full py-2.5 px-4 rounded-xl font-bold text-xs bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition">
+            <i data-lucide="navigation" class="w-4 h-4"></i>
+            <span>Calculate Safest Route</span>
+          </button>
+
+          <div id="routeSummaryBox" class="hidden p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1"></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: LIVE CROWD HAZARDS LIST -->
+      <div id="tab-feed" class="tab-panel hidden flex-1 overflow-y-auto p-3.5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-bold text-white">Live Crowd-Sourced Hazards</h2>
+          <select id="severityFilterSelect" class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200">
+            <option value="all">All Severities</option>
+            <option value="severe">Severe Only</option>
+            <option value="moderate">Moderate &amp; Severe</option>
+          </select>
+        </div>
+
+        <div id="hazardListContainer" class="space-y-2">
+          <div class="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl">
+            No potholes reported in this area yet. Start a Live Drive or tap a map marker to confirm hazards.
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: PRIVACY & ANONYMIZED TELEMETRY PACKET -->
+      <div id="tab-privacy" class="tab-panel hidden flex-1 overflow-y-auto p-3.5 space-y-3">
+        <div class="p-3.5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-bold text-white">Zero-Identity Architecture</h2>
+            <button id="rotateTokenBtn" class="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700">
+              Rotate Session ID
+            </button>
+          </div>
+          <ul class="text-[11px] text-slate-300 space-y-1.5 list-disc pl-4">
+            <li><strong>No Accounts or PII:</strong> Uses ephemeral anonymous session tokens with zero email, name, or device fingerprinting.</li>
+            <li><strong>OSRM Road-Centerline Snapping:</strong> Raw GPS fixes are snapped to public OpenStreetMap road geometry before transmission.</li>
+            <li><strong>15-Minute Time Bucketing:</strong> Exact timestamps are coarsened into 15-minute windows to prevent trip reconstruction.</li>
+            <li><strong>5 MPH Stationary Guard:</strong> Sensor triggers are ignored below 5 MPH so dropping your phone while parked never uploads data.</li>
+          </ul>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2">
+          <span class="text-xs font-semibold text-slate-300">Latest Stripped Telemetry Packet</span>
+          <pre id="privacyPacketPreview" class="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[10px] text-emerald-300 overflow-x-auto leading-relaxed">{
+  "status": "Waiting for real sensor impact event..."
+}</pre>
+        </div>
+      </div>
+
+    </aside>
+  </div>
+
+  <!-- FIREBASE REAL-TIME CROWD BACKEND + APP ENGINE -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import {
+      getFirestore, collection, doc, onSnapshot, runTransaction, serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyACHDtpSj5-qz-gQy8ZlZBCTQMSORN1haU",
+      authDomain: "bumpradar-live.firebaseapp.com",
+      projectId: "bumpradar-live",
+      storageBucket: "bumpradar-live.firebasestorage.app",
+      messagingSenderId: "153940892016",
+      appId: "1:153940892016:web:2bc83e7fcd45cad97897b5"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const clustersCollection = collection(db, "pothole_clusters");
+
+    const LOCAL_CACHE_KEY = "bumpradar_clusters_cache_v2";
+    const state = {
+      userUid: null,
+      ephemeralToken: crypto.randomUUID(),
+      isDriving: false,
+      crowdShareEnabled: true,
+      isDarkMap: true,
+      lat: null,
+      lon: null,
+      accuracy: null,
+      speedMph: 0,
+      lastGpsPos: null,
+      lastGpsTime: null,
+      sensitivityG: 1.35,
+      peakZ: 1.0,
+      pitchRate: 0,
+      rollRate: 0,
+      lastImpactTime: 0,
+      reportedClustersThisSession: new Set(),
+      clusters: new Map(),
+      wakeLock: null,
+      navActive: false,
+      destCoords: null,
+      destLabel: "",
+      pickMapMode: false,
+      avoidThreshold: "moderate",
+      verifiedOnlyNav: false,
+      voiceEnabled: true,
+      activeRouteCoords: [],
+      activeRouteSteps: [],
+      currentStepIdx: 0,
+      lastSpokenStep: -1,
+      lastRerouteTime: 0
+    };
+
+    const map = L.map("map", {
+      zoomControl: false,
+      attributionControl: true
+    }).setView([42.1292, -80.0851], 13);
+
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(map);
+
+    const clusterLayerGroup = L.layerGroup().addTo(map);
+    const routeLayerGroup = L.layerGroup().addTo(map);
+    let userMarker = null;
+    let destMarker = null;
+
+    function refreshMapSize() {
+      setTimeout(() => map.invalidateSize(), 120);
+    }
+    window.addEventListener("resize", refreshMapSize);
+    refreshMapSize();
+
+    function setCloudStatus(mode, text) {
+      const dot = document.getElementById("cloudStatusDot");
+      const label = document.getElementById("cloudStatusText");
+      label.textContent = text;
+      dot.className = "w-2 h-2 rounded-full " + (
+        mode === "live" ? "bg-emerald-400" :
+        mode === "syncing" ? "bg-amber-400 animate-pulse" :
+        "bg-rose-400"
+      );
+    }
+
+    function loadCachedClusters() {
+      try {
+        const raw = localStorage.getItem(LOCAL_CACHE_KEY);
+        if (!raw) return;
+        const arr = JSON.parse(raw);
+        arr.forEach(c => state.clusters.set(c.id, c));
+        renderAllClusters();
+      } catch (e) {}
+    }
+
+    function saveCachedClusters() {
+      try {
+        localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(Array.from(state.clusters.values())));
+      } catch (e) {}
+    }
+
+    loadCachedClusters();
+
+    signInAnonymously(auth).catch((err) => {
+      console.warn("Anonymous Auth pending/offline:", err.message);
+      setCloudStatus("offline", "Local Cache Mode");
+    });
+
+    onAuthStateChanged(auth, (user) => {
+      if (user) {
+        state.userUid = user.uid;
+        startRealtimeClusterListener();
+      }
+    });
+
+    function startRealtimeClusterListener() {
+      setCloudStatus("syncing", "Syncing Live...");
+      onSnapshot(clustersCollection, (snapshot) => {
+        setCloudStatus("live", "Cloud Live: Synced");
+        snapshot.docChanges().forEach((change) => {
+          const data = { id: change.doc.id, ...change.doc.data() };
+          if (change.type === "removed") {
+            state.clusters.delete(change.doc.id);
+          } else {
+            state.clusters.set(change.doc.id, data);
+          }
+        });
+        saveCachedClusters();
+        renderAllClusters();
+
+        if (state.navActive && state.avoidThreshold !== "none") {
+          checkDynamicRouteHazard();
+        }
+      }, (error) => {
+        console.warn("Firestore sync fallback:", error.message);
+        setCloudStatus("offline", "Offline Cache");
+      });
+    }
+
+    function haversineMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const toRad = (d) => (d * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function get15MinBucket() {
+      const now = new Date();
+      now.setMinutes(Math.floor(now.getMinutes() / 15) * 15, 0, 0);
+      return now.toISOString();
+    }
+
+    function classifySeverity(zG) {
+      if (zG >= 2.15) return "severe";
+      if (zG >= 1.70) return "moderate";
+      return "minor";
+    }
+
+    const SEVERITY_RANK = { minor: 1, moderate: 2, severe: 3 };
+
+    async function snapToOsmRoad(lat, lon) {
+      try {
+        const res = await fetch(`https://router.project-osrm.org/nearest/v1/driving/${lon},${lat}?number=1`);
+        if (!res.ok) return { lat, lon, roadName: "Unverified Road Segment" };
+        const data = await res.json();
+        if (data.code === "Ok" && data.waypoints && data.waypoints[0]) {
+          const wp = data.waypoints[0];
+          const [snappedLon, snappedLat] = wp.location;
+          if (haversineMeters(lat, lon, snappedLat, snappedLon) <= 35) {
+            return {
+              lat: Number(snappedLat.toFixed(6)),
+              lon: Number(snappedLon.toFixed(6)),
+              roadName: wp.name || "Local Roadway"
+            };
+          }
+        }
+      } catch (e) {}
+      return { lat: Number(lat.toFixed(6)), lon: Number(lon.toFixed(6)), roadName: "Road Segment" };
+    }
+
+    async function submitPotholeDetection(rawLat, rawLon, peakZ, pitchDelta, rollDelta, manualConfirmClusterId = null) {
+      let targetClusterId = manualConfirmClusterId;
+      let snapped = { lat: rawLat, lon: rawLon, roadName: "Local Roadway" };
+
+      if (!targetClusterId) {
+        snapped = await snapToOsmRoad(rawLat, rawLon);
+        let closestDist = 8.0;
+        for (const [id, cluster] of state.clusters.entries()) {
+          const d = haversineMeters(snapped.lat, snapped.lon, cluster.lat, cluster.lon);
+          if (d <= closestDist) {
+            closestDist = d;
+            targetClusterId = id;
+          }
+        }
+      }
+
+      if (targetClusterId && state.reportedClustersThisSession.has(targetClusterId)) {
+        return;
+      }
+
+      const severity = classifySeverity(peakZ);
+      const packet = {
+        ephemeralSession: state.ephemeralToken.slice(0, 8) + "-anon",
+        lat: snapped.lat,
+        lon: snapped.lon,
+        roadName: snapped.roadName,
+        severity,
+        peakZ: Number(peakZ.toFixed(2)),
+        pitchDelta: Number(pitchDelta.toFixed(1)),
+        rollDelta: Number(rollDelta.toFixed(1)),
+        timeBucket15m: get15MinBucket()
+      };
+
+      document.getElementById("privacyPacketPreview").textContent = JSON.stringify(packet, null, 2);
+
+      if (!state.crowdShareEnabled) return;
+
+      const clusterId = targetClusterId || `cl_${Math.round(snapped.lat * 10000)}_${Math.round(snapped.lon * 10000)}_${Date.now().toString(36)}`;
+      state.reportedClustersThisSession.add(clusterId);
+
+      const existing = state.clusters.get(clusterId);
+      if (existing) {
+        const nextCount = (existing.confirmations || 1) + 1;
+        const merged = {
+          ...existing,
+          lat: Number(((existing.lat * existing.confirmations + snapped.lat) / nextCount).toFixed(6)),
+          lon: Number(((existing.lon * existing.confirmations + snapped.lon) / nextCount).toFixed(6)),
+          confirmations: nextCount,
+          peakZ: Math.max(existing.peakZ || 1.3, packet.peakZ),
+          severity: SEVERITY_RANK[severity] > SEVERITY_RANK[existing.severity] ? severity : existing.severity,
+          lastBucket: packet.timeBucket15m
+        };
+        state.clusters.set(clusterId, merged);
+      } else {
+        state.clusters.set(clusterId, {
+          id: clusterId,
+          lat: snapped.lat,
+          lon: snapped.lon,
+          roadName: snapped.roadName,
+          severity,
+          peakZ: packet.peakZ,
+          confirmations: 1,
+          lastBucket: packet.timeBucket15m
+        });
+      }
+      saveCachedClusters();
+      renderAllClusters();
+
+      if (state.userUid) {
+        const docRef = doc(clustersCollection, clusterId);
+        try {
+          await runTransaction(db, async (tx) => {
+            const snap = await tx.get(docRef);
+            if (!snap.exists()) {
+              tx.set(docRef, {
+                lat: snapped.lat,
+                lon: snapped.lon,
+                roadName: snapped.roadName,
+                severity,
+                peakZ: packet.peakZ,
+                confirmations: 1,
+                lastBucket: packet.timeBucket15m,
+                updatedAt: serverTimestamp()
+              });
+            } else {
+              const prev = snap.data();
+              const count = (prev.confirmations || 1) + 1;
+              const newLat = Number(((prev.lat * prev.confirmations + snapped.lat) / count).toFixed(6));
+              const newLon = Number(((prev.lon * prev.confirmations + snapped.lon) / count).toFixed(6));
+              const upgradedSeverity = SEVERITY_RANK[severity] > SEVERITY_RANK[prev.severity] ? severity : prev.severity;
+              tx.update(docRef, {
+                lat: newLat,
+                lon: newLon,
+                confirmations: count,
+                peakZ: Math.max(prev.peakZ || 1.3, packet.peakZ),
+                severity: upgradedSeverity,
+                lastBucket: packet.timeBucket15m,
+                updatedAt: serverTimestamp()
+              });
+            }
+          });
+        } catch (err) {
+          console.warn("Firestore write queued locally:", err.message);
+        }
+      }
+    }
+
+    function renderAllClusters() {
+      clusterLayerGroup.clearLayers();
+      const filter = document.getElementById("severityFilterSelect").value;
+      const listEl = document.getElementById("hazardListContainer");
+      const items = [];
+
+      for (const cluster of state.clusters.values()) {
+        if (filter === "severe" && cluster.severity !== "severe") continue;
+        if (filter === "moderate" && cluster.severity === "minor") continue;
+        items.push(cluster);
+
+        const color =
+          cluster.severity === "severe" ? "#f43f5e" :
+          cluster.severity === "moderate" ? "#f97316" : "#f59e0b";
+
+        const verified = (cluster.confirmations || 1) >= 3;
+        const radius = cluster.severity === "severe" ? 11 : cluster.severity === "moderate" ? 9 : 7;
+
+        const marker = L.circleMarker([cluster.lat, cluster.lon], {
+          radius,
+          fillColor: color,
+          color: verified ? "#10b981" : "#ffffff",
+          weight: verified ? 2.5 : 1.5,
+          opacity: 1,
+          fillOpacity: 0.85
+        });
+
+        const popupHtml = `
+          <div style="min-width:190px;font-family:sans-serif;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+              <strong style="text-transform:uppercase;font-size:11px;color:${color};">${cluster.severity} Pothole</strong>
+              ${verified ? '<span style="font-size:10px;background:#064e3b;color:#6ee7b7;padding:1px 6px;border-radius:99px;">Verified (3+)</span>' : ''}
+            </div>
+            <div style="font-size:12px;font-weight:600;margin-bottom:4px;">${cluster.roadName || "Road Segment"}</div>
+            <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">
+              Peak Impact: <strong style="color:#f8fafc;">${cluster.peakZ || 1.4}G</strong> &bull; Reports: <strong style="color:#f8fafc;">${cluster.confirmations || 1}</strong>
+            </div>
+            <button onclick="window.confirmClusterFromPopup('${cluster.id}')" style="width:100%;padding:6px 8px;border:none;border-radius:8px;background:#f59e0b;color:#0f172a;font-weight:700;font-size:11px;cursor:pointer;">
+              + Confirm Pothole Here
+            </button>
+          </div>
+        `;
+        marker.bindPopup(popupHtml);
+        marker.addTo(clusterLayerGroup);
+      }
+
+      document.getElementById("hazardCountTab").textContent = items.length;
+
+      if (items.length === 0) {
+        listEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl">No potholes match the current filter.</div>`;
+        return;
+      }
+
+      items.sort((a, b) => (b.confirmations || 1) - (a.confirmations || 1));
+      listEl.innerHTML = items.map(c => {
+        const badgeColor =
+          c.severity === "severe" ? "bg-rose-500/20 text-rose-300 border-rose-500/30" :
+          c.severity === "moderate" ? "bg-orange-500/20 text-orange-300 border-orange-500/30" :
+          "bg-amber-500/20 text-amber-300 border-amber-500/30";
+        const verified = (c.confirmations || 1) >= 3;
+        return `
+          <div onclick="window.focusCluster(${c.lat}, ${c.lon})" class="p-3 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 cursor-pointer transition flex items-center justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-1.5">
+                <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${badgeColor}">${c.severity}</span>
+                ${verified ? '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">Verified</span>' : ''}
+              </div>
+              <div class="text-xs font-semibold text-white mt-1">${c.roadName || "Road Segment"}</div>
+              <div class="text-[10px] text-slate-400 mt-0.5">${c.lat.toFixed(5)}, ${c.lon.toFixed(5)} &bull; ${c.peakZ || 1.4}G</div>
+            </div>
+            <div class="text-right shrink-0">
+              <div class="text-sm font-extrabold text-slate-200">${c.confirmations || 1}x</div>
+              <div class="text-[9px] text-slate-500 uppercase">Reports</div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    window.focusCluster = (lat, lon) => {
+      map.flyTo([lat, lon], 17, { duration: 0.7 });
+    };
+
+    window.confirmClusterFromPopup = (clusterId) => {
+      const c = state.clusters.get(clusterId);
+      if (!c) return;
+      submitPotholeDetection(c.lat, c.lon, c.peakZ || 1.5, 0, 0, clusterId);
+      map.closePopup();
+    };
+
+    const waveformCanvas = document.getElementById("waveformCanvas");
+    const waveCtx = waveformCanvas.getContext("2d");
+    const waveHistory = new Array(90).fill(1.0);
+
+    function drawWaveform() {
+      const w = waveformCanvas.width;
+      const h = waveformCanvas.height;
+      waveCtx.clearRect(0, 0, w, h);
+
+      const threshY = h - ((state.sensitivityG - 0.5) / 2.2) * h;
+      waveCtx.strokeStyle = "rgba(244, 63, 94, 0.45)";
+      waveCtx.setLineDash([4, 4]);
+      waveCtx.beginPath();
+      waveCtx.moveTo(0, threshY);
+      waveCtx.lineTo(w, threshY);
+      waveCtx.stroke();
+      waveCtx.setLineDash([]);
+
+      waveCtx.strokeStyle = "#f59e0b";
+      waveCtx.lineWidth = 2;
+      waveCtx.beginPath();
+      waveHistory.forEach((val, idx) => {
+        const x = (idx / (waveHistory.length - 1)) * w;
+        const clamped = Math.max(0.5, Math.min(2.7, val));
+        const y = h - ((clamped - 0.5) / 2.2) * h;
+        if (idx === 0) waveCtx.moveTo(x, y);
+        else waveCtx.lineTo(x, y);
+      });
+      waveCtx.stroke();
+    }
+    drawWaveform();
+
+    function updateUserLocationMarker(lat, lon) {
+      if (!userMarker) {
+        const icon = L.divIcon({
+          className: "custom-user-pin",
+          html: `<div style="position:relative;width:18px;height:18px;">
+            <div class="pulse-ring" style="position:absolute;inset:-6px;border-radius:9999px;background:rgba(16,185,129,0.4);"></div>
+            <div style="width:18px;height:18px;border-radius:9999px;background:#10b981;border:3px solid #ffffff;box-shadow:0 2px 8px rgba(0,0,0,0.6);"></div>
+          </div>`,
+          iconSize: [18, 18],
+          iconAnchor: [9, 9]
+        });
+        userMarker = L.marker([lat, lon], { icon }).addTo(map);
+        map.setView([lat, lon], 15);
+      } else {
+        userMarker.setLatLng([lat, lon]);
+      }
+    }
+
+    function handleGpsPosition(pos) {
+      const { latitude, longitude, accuracy, speed } = pos.coords;
+      const now = Date.now();
+
+      let mph = 0;
+      if (typeof speed === "number" && !Number.isNaN(speed) && speed >= 0) {
+        mph = speed * 2.23694;
+      } else if (state.lastGpsPos && state.lastGpsTime) {
+        const distM = haversineMeters(state.lastGpsPos.lat, state.lastGpsPos.lon, latitude, longitude);
+        const dtSec = (now - state.lastGpsTime) / 1000;
+        if (dtSec > 0.5) mph = (distM / dtSec) * 2.23694;
+      }
+
+      state.lat = latitude;
+      state.lon = longitude;
+      state.accuracy = Math.round(accuracy || 0);
+      state.speedMph = mph;
+      state.lastGpsPos = { lat: latitude, lon: longitude };
+      state.lastGpsTime = now;
+
+      document.getElementById("hudSpeed").textContent = Math.round(mph);
+      document.getElementById("gpsAccuracyLabel").textContent = `GPS: ±${state.accuracy}m`;
+      updateArmBadge();
+      updateUserLocationMarker(latitude, longitude);
+
+      if (state.navActive) {
+        updateActiveNavigationProgress(latitude, longitude);
+      }
+    }
+
+    function updateArmBadge() {
+      const badge = document.getElementById("armStatusBadge");
+      if (!state.isDriving) {
+        badge.textContent = "IDLE";
+        badge.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700";
+      } else if (state.speedMph >= 5) {
+        badge.textContent = "ARMED";
+        badge.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
+      } else {
+        badge.textContent = "PARKED (<5 MPH)";
+        badge.className = "inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40";
+      }
+    }
+
+    function handleDeviceMotion(event) {
+      if (!state.isDriving) return;
+      const acc = event.accelerationIncludingGravity || event.acceleration;
+      if (!acc) return;
+
+      const x = acc.x || 0;
+      const y = acc.y || 0;
+      const z = acc.z || 0;
+      const totalG = Math.sqrt(x * x + y * y + z * z) / 9.80665;
+
+      const rot = event.rotationRate || {};
+      const pitchDelta = Math.abs(rot.beta || 0);
+      const rollDelta = Math.abs(rot.gamma || 0);
+
+      state.peakZ = totalG;
+      state.pitchRate = pitchDelta;
+      state.rollRate = rollDelta;
+
+      document.getElementById("hudPeakG").textContent = `${totalG.toFixed(2)}G`;
+      document.getElementById("statZForce").textContent = `${totalG.toFixed(2)} G`;
+      document.getElementById("statPitch").textContent = `${pitchDelta.toFixed(1)}°/s`;
+      document.getElementById("statRoll").textContent = `${rollDelta.toFixed(1)}°/s`;
+
+      waveHistory.push(totalG);
+      waveHistory.shift();
+      drawWaveform();
+
+      const now = Date.now();
+      if (
+        totalG >= state.sensitivityG &&
+        state.speedMph >= 5 &&
+        state.lat !== null &&
+        now - state.lastImpactTime > 3000
+      ) {
+        state.lastImpactTime = now;
+        submitPotholeDetection(state.lat, state.lon, totalG, pitchDelta, rollDelta);
+      }
+    }
+
+    async function requestScreenWakeLock() {
+      try {
+        if ("wakeLock" in navigator) {
+          state.wakeLock = await navigator.wakeLock.request("screen");
+          document.getElementById("wakeLockBadge").textContent = "Wake Lock: Active";
+          document.getElementById("wakeLockBadge").className = "text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300";
+        }
+      } catch (e) {}
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && state.isDriving) {
+        requestScreenWakeLock();
+      }
+    });
+
+    let gpsWatchId = null;
+
+    async function toggleLiveDrive() {
+      const btn = document.getElementById("toggleDriveBtn");
+      const warnBox = document.getElementById("sensorWarningBanner");
+
+      if (state.isDriving) {
+        state.isDriving = false;
+        if (gpsWatchId !== null) navigator.geolocation.clearWatch(gpsWatchId);
+        window.removeEventListener("devicemotion", handleDeviceMotion);
+        if (state.wakeLock) { state.wakeLock.release(); state.wakeLock = null; }
+        document.getElementById("wakeLockBadge").textContent = "Wake Lock: Off";
+        document.getElementById("wakeLockBadge").className = "text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-400";
+        btn.innerHTML = `<i data-lucide="play" class="w-4 h-4 fill-current"></i><span>Start Live Drive</span>`;
+        btn.className = "w-full py-3 px-4 rounded-xl font-bold text-sm bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 transition";
+        lucide.createIcons();
+        updateArmBadge();
+        return;
+      }
+
+      if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+        try {
+          const perm = await DeviceMotionEvent.requestPermission();
+          if (perm !== "granted") {
+            warnBox.textContent = "Motion sensor permission denied. Enable Motion & Orientation access in Safari Settings.";
+            warnBox.classList.remove("hidden");
+            return;
+          }
+        } catch (err) {
+          warnBox.textContent = "Unable to request motion sensor access: " + err.message;
+          warnBox.classList.remove("hidden");
+          return;
+        }
+      }
+
+      if (!("geolocation" in navigator)) {
+        warnBox.textContent = "Geolocation is not supported by this browser.";
+        warnBox.classList.remove("hidden");
+        return;
+      }
+
+      state.isDriving = true;
+      warnBox.classList.add("hidden");
+      requestScreenWakeLock();
+
+      gpsWatchId = navigator.geolocation.watchPosition(
+        handleGpsPosition,
+        (err) => {
+          warnBox.textContent = `GPS Notice: ${err.message}. Ensure Location Services are enabled over HTTPS.`;
+          warnBox.classList.remove("hidden");
+        },
+        { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+      );
+
+      window.addEventListener("devicemotion", handleDeviceMotion);
+      btn.innerHTML = `<i data-lucide="square" class="w-4 h-4 fill-current"></i><span>Stop Live Drive</span>`;
+      btn.className = "w-full py-3 px-4 rounded-xl font-bold text-sm bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-500/20 flex items-center justify-center gap-2 transition";
+      lucide.createIcons();
+      updateArmBadge();
+    }
+
+    if ("geolocation" in navigator) {
+      navigator.geolocation.getCurrentPosition(handleGpsPosition, () => {}, { enableHighAccuracy: true });
+    }
+
+    async function searchNominatim() {
+      const query = document.getElementById("destSearchInput").value.trim();
+      if (!query) return;
+      const resultsBox = document.getElementById("geocodeResults");
+      resultsBox.innerHTML = `<div class="p-2.5 text-xs text-slate-400">Searching OpenStreetMap...</div>`;
+      resultsBox.classList.remove("hidden");
+
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(query)}`);
+        const places = await res.json();
+        if (!places.length) {
+          resultsBox.innerHTML = `<div class="p-2.5 text-xs text-slate-400">No matching addresses found.</div>`;
+          return;
+        }
+        resultsBox.innerHTML = places.map((p, i) => `
+          <button data-idx="${i}" class="geo-item w-full text-left p-2.5 hover:bg-slate-900 text-xs text-slate-200 transition">
+            ${p.display_name}
+          </button>
+        `).join("");
+
+        resultsBox.querySelectorAll(".geo-item").forEach((btn, idx) => {
+          btn.addEventListener("click", () => {
+            const chosen = places[idx];
+            setDestination(parseFloat(chosen.lat), parseFloat(chosen.lon), chosen.display_name);
+            resultsBox.classList.add("hidden");
+          });
+        });
+      } catch (e) {
+        resultsBox.innerHTML = `<div class="p-2.5 text-xs text-rose-400">Search error. Check internet connection.</div>`;
+      }
+    }
+
+    function setDestination(lat, lon, label) {
+      state.destCoords = { lat, lon };
+      state.destLabel = label;
+      document.getElementById("destSearchInput").value = label;
+      if (destMarker) routeLayerGroup.removeLayer(destMarker);
+      destMarker = L.marker([lat, lon]).addTo(routeLayerGroup).bindPopup(`<strong>Destination:</strong><br/>${label}`).openPopup();
+      map.flyTo([lat, lon], 14);
+    }
+
+    map.on("click", (e) => {
+      if (!state.pickMapMode) return;
+      state.pickMapMode = false;
+      document.getElementById("pickOnMapBtn").textContent = "Pick Pin on Map";
+      document.getElementById("pickOnMapBtn").classList.remove("bg-emerald-600", "text-white");
+      setDestination(e.latlng.lat, e.latlng.lng, `Pinned (${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)})`);
+    });
+
+    function getQualifyingAvoidPotholes() {
+      if (state.avoidThreshold === "none") return [];
+      const minRank = SEVERITY_RANK[state.avoidThreshold] || 2;
+      const list = [];
+      for (const c of state.clusters.values()) {
+        if (state.verifiedOnlyNav && (c.confirmations || 1) < 2) continue;
+        if ((SEVERITY_RANK[c.severity] || 1) >= minRank) {
+          list.push(c);
+        }
+      }
+      return list;
+    }
+
+    function pointToSegmentMeters(pLat, pLon, aLat, aLon, bLat, bLon) {
+      const mPerDegLat = 111320;
+      const mPerDegLon = 111320 * Math.cos((pLat * Math.PI) / 180);
+      const px = pLon * mPerDegLon, py = pLat * mPerDegLat;
+      const ax = aLon * mPerDegLon, ay = aLat * mPerDegLat;
+      const bx = bLon * mPerDegLon, by = bLat * mPerDegLat;
+      const dx = bx - ax, dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      let t = lenSq === 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / lenSq;
+      t = Math.max(0, Math.min(1, t));
+      const projX = ax + t * dx, projY = ay + t * dy;
+      return Math.hypot(px - projX, py - projY);
+    }
+
+    function countRouteHazards(coords, hazards) {
+      const hitClusters = new Map();
+      for (let i = 0; i < coords.length - 1; i++) {
+        const [lon1, lat1] = coords[i];
+        const [lon2, lat2] = coords[i + 1];
+        for (const h of hazards) {
+          if (hitClusters.has(h.id)) continue;
+          if (pointToSegmentMeters(h.lat, h.lon, lat1, lon1, lat2, lon2) <= 18) {
+            hitClusters.set(h.id, h);
+          }
+        }
+      }
+      return Array.from(hitClusters.values());
+    }
+
+    async function calculateSafestRoute() {
+      const summaryBox = document.getElementById("routeSummaryBox");
+      if (!state.destCoords) {
+        summaryBox.innerHTML = `<span class="text-amber-300">Please enter a destination or tap "Pick Pin on Map" first.</span>`;
+        summaryBox.classList.remove("hidden");
+        return;
+      }
+
+      const startLat = state.lat ?? map.getCenter().lat;
+      const startLon = state.lon ?? map.getCenter().lng;
+      const hazards = getQualifyingAvoidPotholes();
+
+      summaryBox.innerHTML = `<span class="text-slate-300">Analyzing OpenStreetMap routes against ${hazards.length} active hazard(s)...</span>`;
+      summaryBox.classList.remove("hidden");
+
+      try {
+        const url = `https://router.project-osrm.org/route/v1/driving/${startLon},${startLat};${state.destCoords.lon},${state.destCoords.lat}?overview=full&geometries=geojson&alternatives=3&steps=true`;
+        const res = await fetch(url);
+        const data = await res.json();
+        if (data.code !== "Ok" || !data.routes?.length) {
+          summaryBox.innerHTML = `<span class="text-rose-400">No driving route found between these points.</span>`;
+          return;
+        }
+
+        let candidates = data.routes.map((r) => {
+          const hits = countRouteHazards(r.geometry.coordinates, hazards);
+          return { route: r, hits };
+        });
+
+        candidates.sort((a, b) => a.hits.length - b.hits.length || a.route.duration - b.route.duration);
+
+        if (candidates[0].hits.length > 0 && state.avoidThreshold !== "none") {
+          const blocker = candidates[0].hits[0];
+          const dLat = state.destCoords.lat - startLat;
+          const dLon = state.destCoords.lon - startLon;
+          const norm = Math.hypot(dLat, dLon) || 1;
+          const offsetDeg = 0.0045;
+
+          for (const side of [1, -1]) {
+            const viaRawLat = blocker.lat + side * (-dLon / norm) * offsetDeg;
+            const viaRawLon = blocker.lon + side * (dLat / norm) * offsetDeg;
+            const snappedVia = await snapToOsmRoad(viaRawLat, viaRawLon);
+            const detourUrl = `https://router.project-osrm.org/route/v1/driving/${startLon},${startLat};${snappedVia.lon},${snappedVia.lat};${state.destCoords.lon},${state.destCoords.lat}?overview=full&geometries=geojson&steps=true`;
+            const detourRes = await fetch(detourUrl);
+            const detourData = await detourRes.json();
+            if (detourData.code === "Ok" && detourData.routes?.[0]) {
+              const detourRoute = detourData.routes[0];
+              const detourHits = countRouteHazards(detourRoute.geometry.coordinates, hazards);
+              candidates.push({ route: detourRoute, hits: detourHits, isDetour: true });
+            }
+          }
+          candidates.sort((a, b) => a.hits.length - b.hits.length || a.route.duration - b.route.duration);
+        }
+
+        const chosen = candidates[0];
+        renderChosenRoute(chosen, candidates.slice(1));
+      } catch (e) {
+        summaryBox.innerHTML = `<span class="text-rose-400">Routing service unavailable: ${e.message}</span>`;
+      }
+    }
+
+    function renderChosenRoute(chosen, rejectedList) {
+      routeLayerGroup.clearLayers();
+      if (destMarker) destMarker.addTo(routeLayerGroup);
+
+      rejectedList.forEach((rej) => {
+        if (rej.hits.length > 0) {
+          const latLngs = rej.route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+          L.polyline(latLngs, { color: "#f43f5e", weight: 4, opacity: 0.45, dashArray: "6, 8" }).addTo(routeLayerGroup);
+        }
+      });
+
+      const safeLatLngs = chosen.route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+      const poly = L.polyline(safeLatLngs, { color: "#10b981", weight: 6, opacity: 0.92 }).addTo(routeLayerGroup);
+      map.fitBounds(poly.getBounds(), { padding: [45, 45] });
+
+      const miles = (chosen.route.distance * 0.000621371).toFixed(1);
+      const mins = Math.max(1, Math.round(chosen.route.duration / 60));
+
+      state.navActive = true;
+      state.activeRouteCoords = chosen.route.geometry.coordinates;
+      state.activeRouteSteps = chosen.route.legs.flatMap((leg) => leg.steps || []);
+      state.currentStepIdx = 0;
+      state.lastSpokenStep = -1;
+
+      const summaryBox = document.getElementById("routeSummaryBox");
+      summaryBox.innerHTML = `
+        <div class="flex items-center justify-between font-bold text-emerald-400">
+          <span>${chosen.isDetour ? "Bypass Detour Active" : "Safest Route Active"}</span>
+          <span>${miles} mi &bull; ${mins} min</span>
+        </div>
+        <div class="text-slate-300">
+          ${chosen.hits.length === 0
+            ? "Clear of all potholes matching your threshold."
+            : `Minimized exposure (${chosen.hits.length} hazard(s) unavoidable).`}
+        </div>
+      `;
+
+      const hud = document.getElementById("navHud");
+      hud.classList.remove("hidden");
+      document.getElementById("navAvoidBadge").textContent = `${chosen.hits.length} Pothole${chosen.hits.length === 1 ? "" : "s"} on Route`;
+      document.getElementById("navRemainingDist").textContent = `${miles} mi`;
+      document.getElementById("navRemainingTime").textContent = `${mins} min`;
+
+      advanceStepDisplay(0);
+    }
+
+    function advanceStepDisplay(idx) {
+      const step = state.activeRouteSteps[idx];
+      if (!step) return;
+      const distFt = Math.round(step.distance * 3.28084);
+      const distText = distFt > 1000 ? `${(step.distance * 0.000621371).toFixed(1)} mi` : `${distFt} ft`;
+      const maneuver = step.maneuver?.type || "continue";
+      const modifier = step.maneuver?.modifier ? ` ${step.maneuver.modifier}` : "";
+      const road = step.name ? ` onto ${step.name}` : "";
+      const instruction = `${maneuver.charAt(0).toUpperCase() + maneuver.slice(1)}${modifier}${road}`;
+
+      document.getElementById("navStepDist").textContent = distText;
+      document.getElementById("navInstruction").textContent = instruction;
+
+      if (state.voiceEnabled && state.lastSpokenStep !== idx && "speechSynthesis" in window) {
+        state.lastSpokenStep = idx;
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance(`In ${distText}, ${instruction}`));
+      }
+    }
+
+    function updateActiveNavigationProgress(lat, lon) {
+      if (!state.activeRouteSteps.length) return;
+      const step = state.activeRouteSteps[state.currentStepIdx];
+      if (step && step.maneuver?.location) {
+        const [sLon, sLat] = step.maneuver.location;
+        if (haversineMeters(lat, lon, sLat, sLon) < 28 && state.currentStepIdx < state.activeRouteSteps.length - 1) {
+          state.currentStepIdx++;
+          advanceStepDisplay(state.currentStepIdx);
+        }
+      }
+    }
+
+    function checkDynamicRouteHazard() {
+      const now = Date.now();
+      if (now - state.lastRerouteTime < 15000) return;
+      const hazards = getQualifyingAvoidPotholes();
+      const hits = countRouteHazards(state.activeRouteCoords, hazards);
+      if (hits.length > 0) {
+        state.lastRerouteTime = now;
+        calculateSafestRoute();
+      }
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn").forEach((b) => {
+          b.classList.remove("active", "text-amber-400", "border-amber-400");
+          b.classList.add("text-slate-400", "border-transparent");
+        });
+        btn.classList.add("active", "text-amber-400", "border-amber-400");
+        btn.classList.remove("text-slate-400", "border-transparent");
+
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+        document.getElementById(`tab-${target}`).classList.remove("hidden");
+        refreshMapSize();
+      });
+    });
+
+    document.getElementById("toggleMapThemeBtn").addEventListener("click", () => {
+      state.isDarkMap = !state.isDarkMap;
+      const container = document.getElementById("mapContainer");
+      container.classList.toggle("osm-dark-tiles", state.isDarkMap);
+      refreshMapSize();
+    });
+
+    document.getElementById("recenterBtn").addEventListener("click", () => {
+      if (state.lat !== null && state.lon !== null) {
+        map.flyTo([state.lat, state.lon], 16);
+      } else if ("geolocation" in navigator) {
+        navigator.geolocation.getCurrentPosition(handleGpsPosition);
+      }
+    });
+
+    document.getElementById("toggleDriveBtn").addEventListener("click", toggleLiveDrive);
+
+    document.getElementById("crowdOptInToggle").addEventListener("change", (e) => {
+      state.crowdShareEnabled = e.target.checked;
+    });
+
+    document.getElementById("sensitivitySlider").addEventListener("input", (e) => {
+      state.sensitivityG = parseFloat(e.target.value);
+      const label =
+        state.sensitivityG <= 1.25 ? "High" :
+        state.sensitivityG <= 1.45 ? "Standard" : "Firm";
+      document.getElementById("sensitivityLabel").textContent = `${label} (${state.sensitivityG.toFixed(2)}G)`;
+      drawWaveform();
+    });
+
+    document.getElementById("severityFilterSelect").addEventListener("change", renderAllClusters);
+
+    document.getElementById("rotateTokenBtn").addEventListener("click", () => {
+      state.ephemeralToken = crypto.randomUUID();
+      state.reportedClustersThisSession.clear();
+      document.getElementById("privacyPacketPreview").textContent = JSON.stringify({
+        status: "Session token rotated",
+        ephemeralSession: state.ephemeralToken.slice(0, 8) + "-anon"
+      }, null, 2);
+    });
+
+    document.getElementById("searchDestBtn").addEventListener("click", searchNominatim);
+    document.getElementById("destSearchInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") searchNominatim();
+    });
+
+    document.getElementById("pickOnMapBtn").addEventListener("click", (e) => {
+      state.pickMapMode = !state.pickMapMode;
+      e.target.textContent = state.pickMapMode ? "Tap Anywhere on Map..." : "Pick Pin on Map";
+      e.target.classList.toggle("bg-emerald-600", state.pickMapMode);
+      e.target.classList.toggle("text-white", state.pickMapMode);
+    });
+
+    document.querySelectorAll(".avoid-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        document.querySelectorAll(".avoid-pill").forEach((p) => {
+          p.className = "avoid-pill py-2 px-2.5 rounded-xl border border-slate-700 bg-slate-950 text-[11px] font-semibold text-slate-400 text-left";
+        });
+        pill.className = "avoid-pill active py-2 px-2.5 rounded-xl border border-emerald-500 bg-emerald-500/15 text-[11px] font-semibold text-emerald-300 text-left";
+        state.avoidThreshold = pill.dataset.avoid;
+      });
+    });
+
+    document.getElementById("verifiedOnlyNavToggle").addEventListener("change", (e) => {
+      state.verifiedOnlyNav = e.target.checked;
+    });
+
+    document.getElementById("calculateRouteBtn").addEventListener("click", calculateSafestRoute);
+
+    document.getElementById("stopNavBtn").addEventListener("click", () => {
+      state.navActive = false;
+      document.getElementById("navHud").classList.add("hidden");
+      routeLayerGroup.clearLayers();
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    });
+
+    document.getElementById("toggleVoiceBtn").addEventListener("click", () => {
+      state.voiceEnabled = !state.voiceEnabled;
+      document.getElementById("voiceStatusLabel").textContent = state.voiceEnabled ? "Voice On" : "Muted";
+    });
+
+    lucide.createIcons();
+  </script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "name": "BumpRadar Live",
+  "short_name": "BumpRadar",
+  "description": "Anonymous crowd-sourced pothole detection and avoidance navigation powered by OpenStreetMap.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b0f19",
+  "theme_color": "#0b0f19",
+  "orientation": "portrait"
+}
