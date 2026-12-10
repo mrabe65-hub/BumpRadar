@@ -88,9 +88,9 @@
     </div>
 
     <div class="flex items-center gap-2">
-      <div id="cloudStatusBadge" class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-slate-700/80 text-[11px] font-medium text-amber-300">
-        <span id="cloudStatusDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
-        <span id="cloudStatusText">Connecting...</span>
+      <div id="cloudStatusBadge" title="Tap for Firebase connection details" class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-slate-700/80 text-[11px] font-medium text-amber-300 max-w-[195px] cursor-pointer">
+        <span id="cloudStatusDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0"></span>
+        <span id="cloudStatusText" class="truncate">Connecting...</span>
       </div>
       <button id="toggleMapThemeBtn" title="Toggle OSM Dark / Standard Map" class="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 transition">
         <i data-lucide="sun" class="w-4 h-4"></i>
@@ -335,9 +335,9 @@
         </div>
 
         <div class="p-3.5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2">
-          <span class="text-xs font-semibold text-slate-300">Latest Stripped Telemetry Packet</span>
+          <span class="text-xs font-semibold text-slate-300">Firebase Connection &amp; Telemetry Diagnostics</span>
           <pre id="privacyPacketPreview" class="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[10px] text-emerald-300 overflow-x-auto leading-relaxed">{
-  "status": "Waiting for real sensor impact event..."
+  "status": "Initializing Firebase connection..."
 }</pre>
         </div>
       </div>
@@ -370,6 +370,7 @@
     const LOCAL_CACHE_KEY = "bumpradar_clusters_cache_v2";
     const state = {
       userUid: null,
+      lastFirebaseError: null,
       ephemeralToken: crypto.randomUUID(),
       isDriving: false,
       crowdShareEnabled: true,
@@ -423,16 +424,35 @@
     window.addEventListener("resize", refreshMapSize);
     refreshMapSize();
 
-    function setCloudStatus(mode, text) {
+    function setCloudStatus(mode, text, detailObj = null) {
       const dot = document.getElementById("cloudStatusDot");
       const label = document.getElementById("cloudStatusText");
+      const badge = document.getElementById("cloudStatusBadge");
       label.textContent = text;
-      dot.className = "w-2 h-2 rounded-full " + (
+      badge.title = detailObj ? `${text}: ${detailObj.message || ""}` : text;
+      dot.className = "w-2 h-2 rounded-full shrink-0 " + (
         mode === "live" ? "bg-emerald-400" :
         mode === "syncing" ? "bg-amber-400 animate-pulse" :
         "bg-rose-400"
       );
+      badge.className = "flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-slate-700/80 text-[11px] font-medium max-w-[195px] cursor-pointer " + (
+        mode === "live" ? "text-emerald-300" :
+        mode === "syncing" ? "text-amber-300" :
+        "text-rose-300"
+      );
+      if (detailObj) {
+        state.lastFirebaseError = detailObj;
+        document.getElementById("privacyPacketPreview").textContent = JSON.stringify(detailObj, null, 2);
+      }
     }
+
+    document.getElementById("cloudStatusBadge").addEventListener("click", () => {
+      if (state.lastFirebaseError) {
+        const warnBox = document.getElementById("sensorWarningBanner");
+        warnBox.innerHTML = `<strong>Firebase Diagnostic (${state.lastFirebaseError.stage}):</strong> ${state.lastFirebaseError.code}<br/><span class="text-slate-300">${state.lastFirebaseError.message}</span>`;
+        warnBox.classList.remove("hidden");
+      }
+    });
 
     function loadCachedClusters() {
       try {
@@ -453,8 +473,14 @@
     loadCachedClusters();
 
     signInAnonymously(auth).catch((err) => {
-      console.warn("Anonymous Auth pending/offline:", err.message);
-      setCloudStatus("offline", "Local Cache Mode");
+      const code = err.code || err.message || "auth/unknown-error";
+      console.error("Firebase Anonymous Auth Error:", err);
+      setCloudStatus("offline", code, {
+        stage: "Anonymous Auth",
+        code: err.code || "unknown",
+        message: err.message || String(err),
+        origin: window.location.origin
+      });
     });
 
     onAuthStateChanged(auth, (user) => {
@@ -467,7 +493,12 @@
     function startRealtimeClusterListener() {
       setCloudStatus("syncing", "Syncing Live...");
       onSnapshot(clustersCollection, (snapshot) => {
-        setCloudStatus("live", "Cloud Live: Synced");
+        setCloudStatus("live", "Cloud Live: Synced", {
+          stage: "Firestore Connected",
+          uid: state.userUid,
+          projectId: firebaseConfig.projectId,
+          clusterCount: snapshot.size
+        });
         snapshot.docChanges().forEach((change) => {
           const data = { id: change.doc.id, ...change.doc.data() };
           if (change.type === "removed") {
@@ -483,8 +514,14 @@
           checkDynamicRouteHazard();
         }
       }, (error) => {
-        console.warn("Firestore sync fallback:", error.message);
-        setCloudStatus("offline", "Offline Cache");
+        const code = error.code || error.message || "firestore/error";
+        console.error("Firestore Snapshot Error:", error);
+        setCloudStatus("offline", code, {
+          stage: "Firestore Listener",
+          code: error.code || "unknown",
+          message: error.message || String(error),
+          uid: state.userUid
+        });
       });
     }
 
@@ -635,7 +672,12 @@
             }
           });
         } catch (err) {
-          console.warn("Firestore write queued locally:", err.message);
+          console.error("Firestore Transaction Error:", err);
+          setCloudStatus("offline", err.code || "write-error", {
+            stage: "Firestore Write",
+            code: err.code || "unknown",
+            message: err.message || String(err)
+          });
         }
       }
     }
